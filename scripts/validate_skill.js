@@ -1,0 +1,142 @@
+#!/usr/bin/env node
+"use strict";
+
+const fs = require("fs");
+const path = require("path");
+
+const SKILL_SPEC = {
+  "id": "210",
+  "slug": "dat-data-quality-anomaly-checks",
+  "title": "Automated Data Freshness, Null-Spike, and Distribution Anomaly Checks",
+  "description": "Implements automated data observability checks for pipeline freshness, volume drops, null-rate spikes, schema drift, and distribution shifts with severity-based alerting.",
+  "category": "Data Analytics & Spreadsheets",
+  "language": "en",
+  "nd30Compliant": false,
+  "inputsRequired": [
+    {
+      "field": "Target Tables",
+      "detail": "Critical tables/views, timestamp columns, and expected update schedule."
+    },
+    {
+      "field": "Key Columns",
+      "detail": "Non-nullable IDs, categorical status fields, and key numeric metrics."
+    },
+    {
+      "field": "Historical Baseline",
+      "detail": "Number of trailing days/weeks (e.g., 28 days) to establish normal ranges."
+    },
+    {
+      "field": "Alerting Channels",
+      "detail": "Slack/email/PagerDuty routing and severity definitions."
+    }
+  ],
+  "workflowSteps": [
+    {
+      "stepTitle": "Configure Freshness and Volume Checks",
+      "actions": [
+        "Assert max(loaded_at) is within the SLA window (e.g., < 2 hours for hourly, < 26 hours for daily).",
+        "Compare today's row count against the trailing 4-week same-weekday median; flag drops > 30% or spikes > 100%."
+      ]
+    },
+    {
+      "stepTitle": "Monitor Null Rates and Key Uniqueness",
+      "actions": [
+        "Track null_rate per critical column and alert if it exceeds baseline + 3*std or a hard cap (e.g., > 1% on customer_id).",
+        "Verify primary key uniqueness on every incremental batch."
+      ]
+    },
+    {
+      "stepTitle": "Detect Distribution and Categorical Drift",
+      "actions": [
+        "Track daily mean/median/p95 of core numeric columns (order_value, session_duration) using z-score or PSI.",
+        "Alert on newly appearing unexpected categorical values or sudden disappearance of major categories."
+      ]
+    },
+    {
+      "stepTitle": "Implement Circuit Breakers",
+      "actions": [
+        "Add pre-publish validation gates that halt downstream dashboard cache refreshes if P0 checks fail.",
+        "Emit structured check results (table, check_name, observed, expected, status) to an audit log table."
+      ]
+    },
+    {
+      "stepTitle": "Define Triage Runbook",
+      "actions": [
+        "Document exact first-response queries for each alert type (upstream ingestion vs transformation vs source schema change).",
+        "Review false-positive rates monthly and tune thresholds."
+      ]
+    }
+  ],
+  "rules": [
+    "Robust Anomaly Z-Score = (observed - rolling_median) / (1.4826 * MAD); flag if |z| > 3.5.",
+    "Freshness Lag = CURRENT_TIMESTAMP - MAX(event_timestamp) <= SLA_threshold.",
+    "Null Spike Rule: alert if current_null_pct > max(0.01, baseline_null_pct * 2.5)."
+  ],
+  "pitfalls": [
+    "Comparing Monday's volume against Sunday's volume without weekday-aware seasonality, causing weekly false alarms.",
+    "Alerting on every minor metric fluctuation until the team ignores all Slack alerts (alert fatigue).",
+    "Checking row count > 0 only, which misses partial loads where 80% of rows were dropped."
+  ],
+  "checklist": [
+    "SQL/Python check suite covering Freshness, Volume, Nulls, Uniqueness, and Distribution.",
+    "Severity classification matrix (P0 blocker vs P1 warning) with alert routing.",
+    "Audit table schema for logging historical check runs and pass/fail trends.",
+    "Concise incident triage runbook for common failure modes."
+  ]
+};
+
+function buildTemplate() {
+  const tpl = {};
+  for (const item of SKILL_SPEC.inputsRequired) {
+    tpl[item.field] = "";
+  }
+  return tpl;
+}
+
+function validateInput(payload) {
+  const present = [];
+  const missing = [];
+  for (const item of SKILL_SPEC.inputsRequired) {
+    const val = payload[item.field];
+    if (val === undefined || val === null || String(val).trim() === "") missing.push(item.field);
+    else present.push(item.field);
+  }
+  const total = SKILL_SPEC.inputsRequired.length;
+  const score = total > 0 ? Math.round((present.length / total) * 1000) / 10 : 100;
+  return { slug: SKILL_SPEC.slug, ready: missing.length === 0, readinessPercent: score, presentFields: present, missingFields: missing };
+}
+
+function main() {
+  const args = process.argv.slice(2);
+  const tplIdx = args.indexOf("--template");
+  if (tplIdx !== -1 && args[tplIdx + 1]) {
+    const target = path.resolve(args[tplIdx + 1]);
+    fs.writeFileSync(target, JSON.stringify(buildTemplate(), null, 2) + "\n", "utf8");
+    console.log("Created template:", target);
+    return;
+  }
+  const valIdx = args.indexOf("--validate");
+  if (valIdx !== -1 && args[valIdx + 1]) {
+    const result = validateInput(JSON.parse(fs.readFileSync(path.resolve(args[valIdx + 1]), "utf8")));
+    console.log(JSON.stringify(result, null, 2));
+    if (!result.ready) process.exitCode = 2;
+    return;
+  }
+  if (args.includes("--checklist")) {
+    SKILL_SPEC.checklist.forEach((item, i) => console.log(`${i + 1}. [ ] ${item}`));
+    return;
+  }
+  console.log(JSON.stringify({
+    id: SKILL_SPEC.id,
+    slug: SKILL_SPEC.slug,
+    title: SKILL_SPEC.title,
+    category: SKILL_SPEC.category,
+    requiredFields: SKILL_SPEC.inputsRequired.map((x) => x.field),
+  }, null, 2));
+}
+
+if (require.main === module) {
+  main();
+}
+
+module.exports = { SKILL_SPEC, buildTemplate, validateInput };
